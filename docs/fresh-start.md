@@ -1,11 +1,12 @@
-# Fresh start
+# Fresh start: build and publish the packages yourself
 
 This guide takes a new checkout from source files to tested Fedora packages for
-the Radxa Dragon Q8B.
+the Radxa Dragon Q8B, in a COPR project of your own. To install the packages
+that are already published, see the [README](../README.md#install) instead.
 
 The repository builds a Fedora kernel with the Q8B patch queue, then packages
 the board-specific firmware, boot integration, device-tree overlays, ALSA UCM
-configuration, and dependency meta-packages.
+configuration, the firmware updater, and dependency meta-packages.
 
 ## 1. Clone and prepare the sources
 
@@ -38,6 +39,11 @@ sudo dnf install \
   python3-devel make gcc flex bison openssl dtc ShellCheck
 ```
 
+The quick checks that CI runs first (ShellCheck, vendored inputs, specs, the
+helper scripts' tests, and a source and binary build of every support package)
+are in `scripts/ci-checks.sh`. Run it directly on Fedora, or on any host with
+Docker or Podman through `scripts/ci-smoke.sh`.
+
 Prepare the build directories and Fedora kernel source:
 
 ```shell
@@ -69,8 +75,55 @@ it:
 ./scripts/validate-srpms.sh build/srpms
 ```
 
-The output contains nine SRPMs: the Fedora `kernel` rebuild, six board
+The output contains eleven SRPMs: the Fedora `kernel` rebuild, eight board
 components, and two dependency meta-packages.
+
+The kernel build starts from Fedora's `kernel.spec`; it is not a Debian
+kernel repackaging. A local build takes its release from the current commit:
+the kernel build id is `q8b.<commit time>.<commit id>` and the support RPMs
+get the release `1.<commit time>.<commit id>`. CI uses `q8b.<run>.<attempt>`
+for the kernel and a matching unique release for every support RPM, so
+repeated builds cannot reuse an older COPR NVR.
+
+### The patch redundancy report
+
+The redundancy report tests each patch against the post-Fedora-patch source.
+`FEDORA_PRESENT_EXACT` means Fedora already contains that exact change;
+`REQUIRED` means the exact change is not present and still applies;
+`COVERED_BY_Q8B_QUEUE` means an earlier Q8B patch already provides it; and
+`REVIEW_REQUIRED` stops the build for manual semantic review. `REQUIRED` is a
+repeatable patch-level result, not a guarantee that no semantically equivalent
+code exists, so semantic reworks should be reviewed before promotion.
+
+Patches of this repository itself live in `config/kernel-patches/`. They are
+applied after the Armbian queue and classified by the same step (reported as
+`local/NAME`).
+
+### Checking the kernel inputs without a full build
+
+This is the gate the refresh workflow uses. `--compile` needs an aarch64 host
+and also `openssl-devel`, `elfutils-libelf-devel`, `dwarves` and
+`perl-interpreter`:
+
+```shell
+./scripts/verify-kernel-build.sh --release 45 --work build/kernel-verify --compile
+```
+
+The gate does not link the kernel or run modpost; the COPR build is the first
+full build.
+
+### Binary RPMs of the support packages
+
+`build-srpms.sh` can also build the binary RPMs of everything except the
+kernel, which is what the QEMU E2E test installs:
+
+```shell
+sudo dnf install systemd-rpm-macros kernel-devel patch dotnet-sdk-10.0
+./scripts/build-srpms.sh \
+  --output build/e2e-srpms \
+  --binary-output build/rpms \
+  --packages "dragon-q8b-firmware dragon-q8b-boot dragon-q8b-overlays dragon-q8b-alsa-ucm dragon-q8b-fastrpc edl-ng dragon-q8b-edk2 dragon-q8b-qnn dragon-q8b-support"
+```
 
 ## 3. COPR
 
@@ -119,9 +172,9 @@ dependency-aware helper:
   --srpm-dir build/srpms
 ```
 
-The helper submits the kernel, firmware, boot, overlays, ALSA, FastRPC, edl-ng, EDK2, and QNN packages
-first. It waits for those builds to finish before submitting
-`dragon-q8b-kernel` and `dragon-q8b-support`.
+The helper submits the kernel, firmware, boot, overlays, ALSA, FastRPC,
+edl-ng, EDK2, and QNN packages first. It waits for those builds to finish
+before submitting `dragon-q8b-kernel` and `dragon-q8b-support`.
 
 COPR's [user documentation](https://docs.pagure.org/copr.copr/user_documentation.html)
 also describes creating projects and submitting SRPMs with `copr-cli`.
@@ -142,10 +195,10 @@ the workflow itself build the affected packages, run QEMU E2E, and then
 publish them to COPR. Merging a pull request is such a push, so merging
 publishes. Pull requests themselves build and validate SRPMs and never
 publish. You can also start a publish by hand via **Actions → Build and
-publish Fedora Dragon Q8B packages → Run workflow**. The vendor refresh
-workflow commits pin updates to `main` (the kernel pin follows Fedora's stable
-updates and lands once it passes `scripts/verify-kernel-build.sh`) and starts
-that same publish job.
+publish Fedora Dragon Q8B packages → Run workflow**. The nightly vendor refresh
+does not commit to `main`: it opens a pull request with the new pins, and
+merging that pull request is what publishes. [maintenance.md](maintenance.md)
+describes the refresh, the kernel gate and the publish rules.
 
 The publish workflow builds in a Fedora 45 container, runs Fedora QEMU aarch64
 E2E validation (`scripts/test-e2e-qemu.sh`) against locally built RPMs, then
@@ -159,81 +212,31 @@ You can also run the QEMU E2E test locally:
 
 ## 4. Install on the Dragon Q8B
 
-Enable the COPR repository and install the support bundle:
+Enable your COPR repository on the board and install the support bundle:
 
 ```shell
 sudo dnf copr enable <your-user>/dragon-q8b
 sudo dnf install dragon-q8b-support
 ```
 
-Install the proprietary Qualcomm QAIRT/QNN SDK directly from Qualcomm after
-reviewing and accepting its bundled license, then validate SC8280XP HTP v68.
-The helper tracks Qualcomm Software Center Community Edition; after this first
-accept, `dnf update dragon-q8b-qnn` refreshes the SDK when the license PDF is
-unchanged. Radxa's Q8B page may still document an older pin.
+The bundled bootstrap script does the same after verifying that it is running
+on the expected board, and can boot the new kernel once without making it the
+default:
 
 ```shell
-dragon-q8b-qnn license
-sudo dragon-q8b-qnn install --accept-license
-sudo dragon-q8b-qnn verify
-```
-
-The COPR RPM contains only the installer and Fedora integration. It verifies a
-pinned SHA-256 and does not redistribute the Qualcomm SDK.
-
-The bundled bootstrap script performs the same setup after verifying that it
-is running on the expected board:
-
-```shell
-sudo COPR_OWNER=<your-user> \
-  ./scripts/bootstrap-fedora-dragon-q8b.sh \
+sudo ./scripts/bootstrap-fedora-dragon-q8b.sh \
   --copr <your-user>/dragon-q8b --trial-boot
 ```
 
-`--trial-boot` keeps the current default boot entry and boots the Dragon Q8B
-kernel only once, on the next reboot. If the board does not come up (keep a
-serial console attached for the first boot), power-cycle it and it starts the
-kernel that works today. When it does come up, make the Q8B kernel the default
-with the `grubby --set-default` command the script prints. Without the option
-the Q8B kernel becomes the default immediately, as any new Fedora kernel does.
+Everything after that is the same as for the published packages:
 
-After that, `dnf upgrade` keeps a Q8B kernel as the default when Fedora ships
-a newer stock kernel, and dnf refuses to remove the Q8B kernel through its
-kernel retention limit (see "Kernels and `dnf upgrade`" in the README).
-
-Do not use `--force` on a real board unless you understand which hardware or
-release checks it bypasses. The script does not flash SPI/UEFI firmware,
-remove old kernels, upgrade the whole system, or reboot automatically.
-
-The `dragon-q8b-edk2` package can update EDK II in the board's SPI NOR from
-the running system. `dragon-q8b-support` recommends it, but the bootstrap
-script installs without weak dependencies and so leaves it out. It brings the
-firmware images, `dragon-q8b-edk2-update` and `edl-ng` (with the .NET
-runtime), finds the TrustZone-owned NOR by its `qcom_scm_storage` MTD name and
-writes through the running kernel, so a routine update needs no firmware
-download, USB cable or EDL mode:
-
-```shell
-sudo dnf install dragon-q8b-edk2
-sudo dragon-q8b-edk2-update status          # read-only comparison
-sudo dragon-q8b-edk2-update update_spinor
-```
-
-The updater backs up the old NOR to `/var/backups/spinor-<timestamp>.bin`
-before writing, reads each image back afterwards and keeps going if the SSH
-session drops. It refuses to replace a firmware that is newer than the
-packaged one. If it fails, do **not** reboot: run it again. The README
-section "SPI NOR / EDK2 firmware updates" describes what it writes, how to put
-a backup back and how a board that no longer boots is recovered over EDL.
-
-There is no modem/`rmtfs` stack (Wi-Fi/BT is M.2 E-key only). The optional
-Heatsink 6845B PWM fan is controlled autonomously by firmware running on the
-Qualcomm Hexagon ADSP (`qcadsp8280.mbn`). When Linux loads the ADSP firmware,
-fan speed is regulated automatically based on temperature and system load. If
-ADSP firmware is absent, the fan spins at full speed as a hardware fail-safe. No
-Device Tree overlay or Linux `pwm-fan` configuration is needed. The thermal
-governor stays `step_wise`, the default of Fedora's kernel. Board-owned kernel
-arguments such as `clk_ignore_unused` are appended to Fedora's command line.
+- [README](../README.md#install): install options, first boot, and what the
+  bootstrap script does and does not do.
+- [kernel-and-boot.md](kernel-and-boot.md): trial boot, stock kernels and
+  `dnf upgrade`.
+- [firmware-updates.md](firmware-updates.md): firmware packages and the SPI
+  NOR / EDK2 updater.
+- [qnn.md](qnn.md): the Qualcomm QAIRT/QNN SDK.
 
 ## 5. Validate the hardware
 
@@ -243,7 +246,5 @@ After installing a kernel or firmware refresh, run:
 sudo ./scripts/validate-runtime.sh
 ```
 
-Also test boot from the intended storage devices, both Ethernet ports, USB-C,
-HDMI/DP, audio playback and capture, Wi-Fi, Bluetooth, GPIO/I²C/SPI/UART
-overlays, GPU/VPU, thermals, reboot, and shutdown. QEMU cannot prove physical
-Q8B peripheral support.
+QEMU cannot prove physical Q8B peripheral support. What to test by hand is
+listed in [hardware.md](hardware.md#validating-a-board).
