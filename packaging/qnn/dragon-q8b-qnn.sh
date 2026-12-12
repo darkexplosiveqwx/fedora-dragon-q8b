@@ -34,5 +34,7 @@ if [ -d /opt/qualcomm/qairt/current ]; then
     fi
     unset qnn_skel_dir
     # The SDK's host libraries are deliberately not on the system-wide library
-    # path. Run SDK programs with: dragon-q8b-qnn exec PROGRAM [ARGS...]
+    # path, and QNN's HTP backend needs the soc_id and VTCM settings that only
+    # "dragon-q8b-qnn exec" applies. Run QNN programs with:
+    #     dragon-q8b-qnn exec PROGRAM [ARGS...]
 fi

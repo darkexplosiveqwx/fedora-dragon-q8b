@@ -680,6 +680,24 @@ if [[ -e /etc/ld.so.conf.d/dragon-q8b-qnn.conf ]]; then
 else
     log_ok "QNN leaves the system library path alone"
 fi
+# "dragon-q8b-qnn exec" shows QNN another soc_id and supplies libcdsprpc.so.
+qnn_helper_dir=/usr/lib64/dragon-q8b-qnn
+if [[ "$(DRAGON_Q8B_QNN_SOC_ID=460 LD_PRELOAD="$qnn_helper_dir/libdragon-q8b-qnn-compat.so" \
+        cat /sys/devices/soc0/soc_id 2>/dev/null)" == 460 ]]; then
+    log_ok "QNN compatibility library answers reads of /sys/devices/soc0/soc_id"
+else
+    log_fail "QNN compatibility library" "$qnn_helper_dir/libdragon-q8b-qnn-compat.so did not supply soc_id 460"
+fi
+if [[ -x "$qnn_helper_dir/dragon-q8b-qnn-check" ]]; then
+    log_ok "QNN VTCM check program is installed"
+else
+    log_fail "QNN VTCM check program" "$qnn_helper_dir/dragon-q8b-qnn-check is missing"
+fi
+if [[ -e "$qnn_helper_dir/libcdsprpc.so" ]]; then
+    log_ok "QNN helper link libcdsprpc.so resolves"
+else
+    log_fail "QNN helper link libcdsprpc.so" "$qnn_helper_dir/libcdsprpc.so is missing or dangling"
+fi
 
 if [[ -x "$qnn_sync" ]]; then
     run_check "QNN status command" "$qnn_sync" status

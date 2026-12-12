@@ -6,8 +6,15 @@ QNN_STATE_DIR=${QNN_STATE_DIR:-/var/lib/dragon-q8b-qnn}
 QNN_PACKAGED_CONF=${QNN_PACKAGED_CONF:-/usr/lib/dragon-q8b/qnn.conf}
 QNN_CONFIG_FILE=${QNN_CONFIG_FILE:-/etc/dragon-q8b/qnn.conf}
 QNN_CURRENT_LINK="$QNN_BASE_DIR/current"
+# The compatibility library and the libcdsprpc.so link, see qnn_env. RPM
+# builds put the package's library directory here.
+QNN_HELPER_DIR=${QNN_HELPER_DIR:-/usr/lib64/dragon-q8b-qnn}
+QNN_COMPAT_LIB=libdragon-q8b-qnn-compat.so
+QNN_COMPAT_CHECK=dragon-q8b-qnn-check
+QNN_FASTRPC_DEVICE=${QNN_FASTRPC_DEVICE:-/dev/fastrpc-cdsp}
 qnn_work_dir=
 qnn_install_tmp=
+qnn_verify_dir=
 
 # Fallbacks used when running from git without the packaged conf. RPM builds
 # replace these from config/dragon-q8b.env.
@@ -17,6 +24,14 @@ QAIRT_ARCHIVE_SHA256=1e38c1a5e8548009d00a7759cdcd2c4f8e14adf5265bca8a33411a5617e
 QAIRT_LICENSE_SHA256=ec1dccfdcba5c6e64126e84199b8362bf4999107bfa567ebe831dbb4c461692b
 QAIRT_TARGET=aarch64-oe-linux-gcc11.2
 QAIRT_DSP_ARCH=68
+# Board settings; see qnn.conf and docs/qnn-soc-id.md. QNN is shown soc_id
+# 460 (SA8295P, same silicon) instead of the SC8280XP's 449, which its Linux
+# builds do not know, and every HTP graph gets the CDSP's 4 MB of VTCM. When
+# a QAIRT release does not let graphs be given that size, QNN is shown 497
+# (QCS6490, 2 MB) instead.
+QAIRT_SOC_ID_OVERRIDE=460
+QAIRT_GRAPH_VTCM_MB=4
+QAIRT_SOC_ID_FALLBACK=497
 
 load_qnn_conf() {
     local file=$1
@@ -39,9 +54,11 @@ Qualcomm and is not distributed by this RPM.
 Commands:
   status                    Show the configured and installed QAIRT versions
   install --accept-license  Download, verify, and install the pinned QAIRT SDK
-  verify                    Run file, FastRPC, and QNN platform validation
-  exec PROGRAM [ARGS...]    Run an SDK program (for example qnn-net-run) with
-                            the SDK's library and DSP search paths set
+  verify                    Check the SDK files and NPU access, and run QNN's
+                            platform validator on the HTP backend
+  exec PROGRAM [ARGS...]    Run a QNN program (for example qnn-net-run) with
+                            the SDK's library and DSP search paths and the
+                            board's soc_id and VTCM settings
   license                   Show the license acceptance and source information
 
 Install options:
@@ -52,8 +69,9 @@ Install options:
 After the first --accept-license, later RPM pin updates install silently when
 the bundled LICENSE.pdf hash is unchanged.
 
-The SDK's libraries are not added to the system-wide library path. Use
-"dragon-q8b-qnn exec" or set LD_LIBRARY_PATH for your own programs.
+QNN's HTP backend does not start on this board unless the program runs
+through "dragon-q8b-qnn exec", which also sets the environment it needs.
+Using the NPU requires membership in the fastrpc group.
 
 Exit status 75 from install means the download failed and can be retried.
 EOF
@@ -67,6 +85,9 @@ cleanup() {
     esac
     case "$qnn_install_tmp" in
         "$QNN_BASE_DIR"/.install.*) rm -rf -- "$qnn_install_tmp" ;;
+    esac
+    case "$qnn_verify_dir" in
+        */dragon-q8b-qnn-verify.*) rm -rf -- "$qnn_verify_dir" ;;
     esac
 }
 trap cleanup EXIT
@@ -119,6 +140,15 @@ show_status() {
     printf 'Configured QAIRT version : %s\n' "$QAIRT_VERSION"
     printf 'Target ABI               : %s\n' "$QAIRT_TARGET"
     printf 'SC8280XP HTP architecture: v%s\n' "$QAIRT_DSP_ARCH"
+    printf 'soc_id shown to QNN      : %s\n' "${QAIRT_SOC_ID_OVERRIDE:-not overridden}"
+    if [[ -n "$QAIRT_GRAPH_VTCM_MB" && -n "${QAIRT_SOC_ID_FALLBACK:-}" ]]; then
+        printf 'soc_id if that fails     : %s\n' "$QAIRT_SOC_ID_FALLBACK"
+    fi
+    if [[ -n "$QAIRT_GRAPH_VTCM_MB" ]]; then
+        printf 'Default HTP graph VTCM   : %s MB\n' "$QAIRT_GRAPH_VTCM_MB"
+    else
+        printf 'Default HTP graph VTCM   : QNN default for the SoC\n'
+    fi
     if [[ -L "$QNN_CURRENT_LINK" ]] && runtime_complete; then
         printf 'Installed                : yes\n'
         printf 'Active SDK               : %s\n' "$(readlink -f "$QNN_CURRENT_LINK")"
@@ -156,12 +186,51 @@ verify_archive() {
 # for that one process tree only: the SDK directory holds dozens of
 # Qualcomm-built shared objects that must not shadow system libraries for
 # every program on the machine.
+#
+# Two board-specific pieces come from this package's helper directory:
+#  - libcdsprpc.so: libQnnHtpV68Stub.so links against the unversioned name,
+#    which Fedora ships only in fastrpc-devel. The helper directory has a
+#    link to libcdsprpc.so.1.
+#  - the compatibility library (dragon-q8b-qnn-compat.c), preloaded: QNN's
+#    HTP backend refuses to start on soc_id 449 (SC8280XP), so it is shown
+#    QAIRT_SOC_ID_OVERRIDE, and HTP graphs that do not set a VTCM size get
+#    QAIRT_GRAPH_VTCM_MB instead of the default of the SoC QNN is shown.
 qnn_env() {
     local skel_dir="$QNN_CURRENT_LINK/lib/hexagon-v${QAIRT_DSP_ARCH}/unsigned"
     export QNN_SDK_ROOT="$QNN_CURRENT_LINK"
     export QAIRT_SDK_ROOT="$QNN_CURRENT_LINK"
     export PATH="$QNN_CURRENT_LINK/bin/$QAIRT_TARGET:$PATH"
-    export LD_LIBRARY_PATH="$QNN_CURRENT_LINK/lib/$QAIRT_TARGET${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    export LD_LIBRARY_PATH="$QNN_CURRENT_LINK/lib/$QAIRT_TARGET:$QNN_HELPER_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    # The SDK's Python tools (qairt-converter, qairt-quantizer, ...) import
+    # their modules from here, as the SDK's own envsetup.sh arranges.
+    export PYTHONPATH="$QNN_CURRENT_LINK/lib/python${PYTHONPATH:+:$PYTHONPATH}"
+    if [[ -n "$QAIRT_SOC_ID_OVERRIDE" ]]; then
+        [[ "$QAIRT_SOC_ID_OVERRIDE" =~ ^[0-9]{1,10}$ ]] ||
+            die "QAIRT_SOC_ID_OVERRIDE must be a number: $QAIRT_SOC_ID_OVERRIDE"
+        export DRAGON_Q8B_QNN_SOC_ID="$QAIRT_SOC_ID_OVERRIDE"
+    else
+        unset DRAGON_Q8B_QNN_SOC_ID
+    fi
+    if [[ -n "$QAIRT_GRAPH_VTCM_MB" ]]; then
+        [[ "$QAIRT_GRAPH_VTCM_MB" =~ ^[1-8]$ ]] ||
+            die "QAIRT_GRAPH_VTCM_MB must be a number of megabytes from 1 to 8: $QAIRT_GRAPH_VTCM_MB"
+        export DRAGON_Q8B_QNN_VTCM_MB="$QAIRT_GRAPH_VTCM_MB"
+    else
+        unset DRAGON_Q8B_QNN_VTCM_MB
+    fi
+    # Only meaningful together with the VTCM size, whose failure it covers.
+    if [[ -n "$QAIRT_GRAPH_VTCM_MB" && -n "${QAIRT_SOC_ID_FALLBACK:-}" ]]; then
+        [[ "$QAIRT_SOC_ID_FALLBACK" =~ ^[0-9]{1,10}$ ]] ||
+            die "QAIRT_SOC_ID_FALLBACK must be a number: $QAIRT_SOC_ID_FALLBACK"
+        export DRAGON_Q8B_QNN_FALLBACK_SOC_ID="$QAIRT_SOC_ID_FALLBACK"
+    else
+        unset DRAGON_Q8B_QNN_FALLBACK_SOC_ID
+    fi
+    if [[ -n "$QAIRT_SOC_ID_OVERRIDE$QAIRT_GRAPH_VTCM_MB" ]]; then
+        [[ -r "$QNN_HELPER_DIR/$QNN_COMPAT_LIB" ]] ||
+            die "missing $QNN_HELPER_DIR/$QNN_COMPAT_LIB; reinstall dragon-q8b-qnn"
+        export LD_PRELOAD="$QNN_HELPER_DIR/$QNN_COMPAT_LIB${LD_PRELOAD:+ $LD_PRELOAD}"
+    fi
     # FastRPC reads DSP_LIBRARY_PATH when it is set, even to nothing, and
     # ADSP_LIBRARY_PATH otherwise, and appends the board's DSP directories
     # itself.
@@ -284,15 +353,56 @@ install_runtime() {
 }
 
 verify_runtime() {
+    local result_file result check_output fallback=0
     check_board
     runtime_complete || die "QAIRT is not installed or is incomplete"
-    compgen -G '/dev/fastrpc-cdsp*' >/dev/null || die "FastRPC CDSP device nodes are missing"
-    ldconfig -p 2>/dev/null | grep -F libcdsprpc.so >/dev/null || \
-        die "libcdsprpc.so is not registered"
+    [[ -e "$QNN_FASTRPC_DEVICE" ]] || die "$QNN_FASTRPC_DEVICE is missing; the CDSP is not running"
+    # /dev/fastrpc-* is root:fastrpc 0640. QNN reports an unknown SoC rather
+    # than a permission error when it cannot open the device.
+    [[ -r "$QNN_FASTRPC_DEVICE" ]] ||
+        die "cannot open $QNN_FASTRPC_DEVICE: add your user to the fastrpc group" \
+            "('sudo usermod -aG fastrpc $(id -un)') and log in again"
+    [[ -e "$QNN_HELPER_DIR/libcdsprpc.so" ]] ||
+        die "missing $QNN_HELPER_DIR/libcdsprpc.so; reinstall dragon-q8b-qnn"
 
     qnn_env
+    # QNN's own validator does not create graphs through the interface that
+    # applications use, so it cannot tell whether they get the VTCM size.
+    if [[ -n "$QAIRT_GRAPH_VTCM_MB" ]]; then
+        [[ -x "$QNN_HELPER_DIR/$QNN_COMPAT_CHECK" ]] ||
+            die "missing $QNN_HELPER_DIR/$QNN_COMPAT_CHECK; reinstall dragon-q8b-qnn"
+        if ! check_output=$("$QNN_HELPER_DIR/$QNN_COMPAT_CHECK" libQnnHtp.so 2>&1); then
+            printf '%s\n' "$check_output" >&2
+            [[ -n "${DRAGON_Q8B_QNN_FALLBACK_SOC_ID:-}" ]] ||
+                die "HTP graphs would not get ${QAIRT_GRAPH_VTCM_MB} MB of VTCM; this QAIRT" \
+                    "release may have changed the QNN interface (docs/qnn-soc-id.md)"
+            echo "dragon-q8b-qnn: warning: HTP graphs cannot be given ${QAIRT_GRAPH_VTCM_MB} MB of" \
+                "VTCM with this QAIRT release; QNN programs fall back to soc_id" \
+                "$DRAGON_Q8B_QNN_FALLBACK_SOC_ID and its VTCM size (docs/qnn-soc-id.md)" >&2
+            fallback=1
+            # Validate what programs will get.
+            export DRAGON_Q8B_QNN_SOC_ID="$DRAGON_Q8B_QNN_FALLBACK_SOC_ID"
+            unset DRAGON_Q8B_QNN_VTCM_MB
+        fi
+    fi
+    # The validator writes its report to an Android path unless told
+    # otherwise, and exits 0 whether or not the backend works.
+    qnn_verify_dir=$(mktemp -d -t dragon-q8b-qnn-verify.XXXXXX)
     "$QNN_CURRENT_LINK/bin/$QAIRT_TARGET/qnn-platform-validator" \
-        --backend dsp --coreVersion --testBackend
+        --backend dsp --coreVersion --libVersion --testBackend \
+        --targetPath "$qnn_verify_dir" || die "qnn-platform-validator failed"
+    result_file="$qnn_verify_dir/Result.csv"
+    [[ -r "$result_file" ]] || die "qnn-platform-validator wrote no results"
+    result=$(awk -F, '$1 == "DSP" { print $NF }' "$result_file")
+    if [[ "$result" != Passed ]]; then
+        cat "$result_file" >&2
+        die "the QNN HTP backend failed validation"
+    fi
+    echo "QNN HTP backend validated on the NPU"
+    printf 'soc_id shown to QNN: %s\n' "${DRAGON_Q8B_QNN_SOC_ID:-not overridden}"
+    if [[ -n "$QAIRT_GRAPH_VTCM_MB" && "$fallback" == 0 ]]; then
+        printf 'HTP graphs get %s MB of VTCM unless they set it\n' "$QAIRT_GRAPH_VTCM_MB"
+    fi
 }
 
 exec_in_runtime() {

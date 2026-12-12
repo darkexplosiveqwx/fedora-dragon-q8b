@@ -166,6 +166,7 @@ recovery, are in [docs/firmware-updates.md](docs/firmware-updates.md).
 | [docs/kernel-and-boot.md](docs/kernel-and-boot.md) | The Q8B kernel, trial boot, stock kernels and `dnf upgrade`, how the device tree is loaded, kernel command line |
 | [docs/firmware-updates.md](docs/firmware-updates.md) | Firmware packages, the SPI NOR / EDK2 updater, backup, restore and recovery |
 | [docs/qnn.md](docs/qnn.md) | Installing and using the Qualcomm QAIRT/QNN SDK |
+| [docs/qnn-soc-id.md](docs/qnn-soc-id.md) | Why QNN is shown the SA8295P's soc_id and 4 MB of VTCM: measurements, trade-offs, fallback |
 | [docs/fresh-start.md](docs/fresh-start.md) | Building the packages from source and publishing them in a COPR project of your own |
 | [docs/maintenance.md](docs/maintenance.md) | Nightly refresh, the kernel gate, the Armbian patch queue, CI, publishing, the QEMU end-to-end test |
 | [docs/radxa-os-porting.md](docs/radxa-os-porting.md) | What is taken from Radxa OS and how it maps to Fedora packages |

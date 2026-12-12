@@ -172,7 +172,10 @@ It then validates:
 - **QNN / QAIRT integration**: when `dragon-q8b-qnn` is installed, the
   checksum-pinned Qualcomm Software Center metadata, the installer CLI, the
   licence disclosure and the profile configuration, and that the SDK is not
-  on the system-wide library path.
+  on the system-wide library path. Whether QNN's HTP backend runs can only be
+  checked on a board, with `dragon-q8b-qnn verify`; after a QAIRT update,
+  run it before merging, since the board depends on QNN's soc_id table and
+  interface layout ([qnn-soc-id.md](qnn-soc-id.md)).
 - **ALSA UCM profiles**: the Q8B UCM2 profiles under `/usr/share/alsa/ucm2`,
   the conf.d aliases for the likely sound card long names, and the helper
   that links the profile to the actual long name.

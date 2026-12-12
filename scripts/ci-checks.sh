@@ -646,6 +646,7 @@ step "QNN helper"
 qnn_sync() {
     QNN_STATE_DIR="$work/qnn-state" \
     QNN_BASE_DIR="${QNN_BASE_DIR:-$work/qnn-absent}" \
+    QNN_HELPER_DIR="${QNN_HELPER_DIR:-$work/qnn-helper}" \
     QNN_PACKAGED_CONF="${QNN_PACKAGED_CONF:-$work/qnn-absent.conf}" \
     QNN_CONFIG_FILE="${QNN_CONFIG_FILE:-$work/qnn-absent-local.conf}" \
         bash packaging/qnn/dragon-q8b-qnn-sync "$@"
@@ -665,6 +666,150 @@ qnn_sync --help >/dev/null
 source config/dragon-q8b.env
 grep -Fq "$QAIRT_DOWNLOAD_URL" <<<"$(qnn_sync license)"
 grep -Fq "Configured QAIRT version : $QAIRT_VERSION" <<<"$(qnn_sync status)"
+# The compatibility library answers reads of /sys/devices/soc0/soc_id only,
+# and only when DRAGON_Q8B_QNN_SOC_ID is set; everything else passes through.
+qnn_helper="$work/qnn-helper"
+mkdir -p "$qnn_helper"
+gcc -O2 -Wall -Wextra -Werror -fPIC -fvisibility=hidden -shared \
+    -o "$qnn_helper/libdragon-q8b-qnn-compat.so" packaging/qnn/dragon-q8b-qnn-compat.c -ldl
+gcc -O2 -Wall -Wextra -Werror -o "$qnn_helper/dragon-q8b-qnn-check" packaging/qnn/dragon-q8b-qnn-check.c -ldl
+qnn_shim="$qnn_helper/libdragon-q8b-qnn-compat.so"
+test "$(DRAGON_Q8B_QNN_SOC_ID=497 LD_PRELOAD="$qnn_shim" cat /sys/devices/soc0/soc_id)" = 497
+# sed reads through fopen(), cat through open().
+test "$(DRAGON_Q8B_QNN_SOC_ID=497 LD_PRELOAD="$qnn_shim" sed -n p /sys/devices/soc0/soc_id)" = 497
+test "$(DRAGON_Q8B_QNN_SOC_ID=497 LD_PRELOAD="$qnn_shim" head -c 3 /etc/os-release)" = "$(head -c 3 /etc/os-release)"
+if [[ -r /sys/devices/soc0/soc_id ]]; then
+    test "$(LD_PRELOAD="$qnn_shim" cat /sys/devices/soc0/soc_id)" = "$(cat /sys/devices/soc0/soc_id)"
+else
+    fails env LD_PRELOAD="$qnn_shim" cat /sys/devices/soc0/soc_id ||
+        fail "the compatibility library answered without DRAGON_Q8B_QNN_SOC_ID"
+fi
+test "$(DRAGON_Q8B_QNN_SOC_ID='1;x' LD_PRELOAD="$qnn_shim" cat /sys/devices/soc0/soc_id 2>/dev/null || true)" != '1;x' ||
+    fail "the compatibility library accepted a non-numeric soc_id"
+# HTP graphs get DRAGON_Q8B_QNN_VTCM_MB unless they set a VTCM size. A fake
+# QNN backend records the graph configuration it receives through the same
+# interface table that applications use.
+qnn_fake="$work/qnn-fake"
+mkdir -p "$qnn_fake"
+cat > "$qnn_fake/backend.c" <<'FAKE'
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include "dragon-q8b-qnn-abi.h"
+
+static qnn_error fake_graph_create(void *context, const char *name,
+                                   const struct qnn_graph_config **config, void **graph)
+{
+    unsigned count = 0;
+    long vtcm = -1;
+
+    (void)context;
+    (void)graph;
+    for (; config && *config; config++, count++) {
+        const struct qnn_htp_graph_config *custom = (*config)->u.custom;
+        if ((*config)->option == QNN_GRAPH_CONFIG_OPTION_CUSTOM && custom &&
+            custom->option == QNN_HTP_GRAPH_CONFIG_OPTION_VTCM_SIZE_IN_MB)
+            vtcm = custom->u.vtcm_size_in_mb;
+    }
+    printf("%s configs=%u vtcm=%ld\n", name, count, vtcm);
+    return QNN_SUCCESS;
+}
+
+/* Relocated pointers in a const object end up read-only after RELRO. */
+static const struct qnn_interface read_only = {
+    .backend_id = QNN_BACKEND_ID_HTP,
+    .core_api = { QNN_API_MAJOR, 42, 0 },
+    .functions = { [QNN_GRAPH_CREATE_INDEX] = (void *)fake_graph_create },
+};
+static const struct qnn_interface *providers[1];
+
+qnn_error QnnInterface_getProviders(const struct qnn_interface ***list, uint32_t *count)
+{
+    if (!providers[0]) {
+        struct qnn_interface *heap;
+
+        if (getenv("FAKE_READ_ONLY")) {
+            providers[0] = &read_only;
+        } else {
+            heap = calloc(1, sizeof(*heap) + (QNN_GRAPH_CREATE_INDEX + 1) * sizeof(void *));
+            heap->backend_id = QNN_BACKEND_ID_HTP;
+            heap->core_api.major = QNN_API_MAJOR;
+            /* A table laid out differently from the declared one. */
+            heap->functions[QNN_GRAPH_CREATE_INDEX] =
+                getenv("FAKE_FOREIGN") ? (void *)puts : (void *)fake_graph_create;
+            providers[0] = heap;
+        }
+    }
+    *list = providers;
+    *count = 1;
+    return QNN_SUCCESS;
+}
+FAKE
+cat > "$qnn_fake/app.c" <<'FAKE'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "dragon-q8b-qnn-abi.h"
+
+/* app BACKEND [VTCM_MB]: create one graph with an unrelated custom option
+   and, when given, a VTCM size of its own. */
+int main(int argc, char **argv)
+{
+    const struct qnn_interface **providers;
+    struct qnn_htp_graph_config other = { .option = 1 };
+    struct qnn_htp_graph_config vtcm = { .option = QNN_HTP_GRAPH_CONFIG_OPTION_VTCM_SIZE_IN_MB };
+    struct qnn_graph_config other_config = { QNN_GRAPH_CONFIG_OPTION_CUSTOM, { &other } };
+    struct qnn_graph_config vtcm_config = { QNN_GRAPH_CONFIG_OPTION_CUSTOM, { &vtcm } };
+    const struct qnn_graph_config *configs[3] = { &other_config, NULL, NULL };
+    qnn_get_providers_fn get_providers;
+    uint32_t count;
+    void *backend;
+
+    /* The wrapper's own lookups must not leave errors for the program. */
+    if (!dlopen("libc.so.6", RTLD_NOW) || dlerror())
+        return 3;
+    backend = dlopen(argv[1], RTLD_NOW);
+    get_providers = backend ? (qnn_get_providers_fn)dlsym(backend, "QnnInterface_getProviders") : NULL;
+    if (!get_providers || get_providers(&providers, &count) != QNN_SUCCESS)
+        return 4;
+    if (argc > 2) {
+        vtcm.u.vtcm_size_in_mb = (uint32_t)atoi(argv[2]);
+        configs[1] = &vtcm_config;
+    }
+    return (int)((qnn_graph_create_fn)providers[0]->functions[QNN_GRAPH_CREATE_INDEX])(
+        NULL, "graph", configs, NULL);
+}
+FAKE
+gcc -O2 -Wall -Werror -fPIC -shared -Ipackaging/qnn -o "$qnn_fake/libQnnHtp.so" "$qnn_fake/backend.c"
+gcc -O2 -Wall -Werror -Ipackaging/qnn -o "$qnn_fake/app" "$qnn_fake/app.c" -ldl
+qnn_fake_app() { LD_PRELOAD="$qnn_shim" "$qnn_fake/app" "$qnn_fake/libQnnHtp.so" "$@"; }
+test "$(DRAGON_Q8B_QNN_VTCM_MB=4 qnn_fake_app)" = "graph configs=2 vtcm=4"
+test "$(DRAGON_Q8B_QNN_VTCM_MB=4 FAKE_READ_ONLY=1 qnn_fake_app)" = "graph configs=2 vtcm=4"
+test "$(DRAGON_Q8B_QNN_VTCM_MB=4 qnn_fake_app 2)" = "graph configs=2 vtcm=2"
+test "$(qnn_fake_app)" = "graph configs=1 vtcm=-1"
+test "$(DRAGON_Q8B_QNN_VTCM_MB=x qnn_fake_app)" = "graph configs=1 vtcm=-1"
+test "$(DRAGON_Q8B_QNN_VTCM_MB=9 qnn_fake_app)" = "graph configs=1 vtcm=-1"
+test "$(DRAGON_Q8B_QNN_VTCM_MB=4 DRAGON_Q8B_QNN_DEBUG=1 qnn_fake_app 2>&1 >/dev/null | tail -n1)" = \
+    "dragon-q8b-qnn: graph graph: VTCM 4 MB"
+# The check program tells whether graphCreate goes through the wrapper.
+DRAGON_Q8B_QNN_VTCM_MB=4 LD_PRELOAD="$qnn_shim" "$qnn_helper/dragon-q8b-qnn-check" "$qnn_fake/libQnnHtp.so" >/dev/null
+fails "$qnn_helper/dragon-q8b-qnn-check" "$qnn_fake/libQnnHtp.so" ||
+    fail "dragon-q8b-qnn-check reported the VTCM wrapper without it"
+# A table that does not have the declared layout is left alone, with a warning.
+grep -Fq 'unexpected QNN interface layout' <<<"$(DRAGON_Q8B_QNN_VTCM_MB=4 FAKE_FOREIGN=1 \
+    LD_PRELOAD="$qnn_shim" "$qnn_helper/dragon-q8b-qnn-check" "$qnn_fake/libQnnHtp.so" 2>&1 || true)"
+DRAGON_Q8B_QNN_VTCM_MB=4 FAKE_FOREIGN=1 LD_PRELOAD="$qnn_shim" \
+    fails "$qnn_helper/dragon-q8b-qnn-check" "$qnn_fake/libQnnHtp.so" ||
+    fail "the VTCM wrapper patched an interface table with an unexpected layout"
+# Then the soc_id read after loading the backend becomes the fallback.
+qnn_check_soc_id() {
+    DRAGON_Q8B_QNN_SOC_ID=460 DRAGON_Q8B_QNN_VTCM_MB=4 LD_PRELOAD="$qnn_shim" \
+        "$qnn_helper/dragon-q8b-qnn-check" "$qnn_fake/libQnnHtp.so" 2>/dev/null | sed -n 's/^soc_id: //p'
+}
+test "$(DRAGON_Q8B_QNN_FALLBACK_SOC_ID=497 qnn_check_soc_id)" = 460
+test "$(DRAGON_Q8B_QNN_FALLBACK_SOC_ID=497 FAKE_FOREIGN=1 qnn_check_soc_id)" = 497
+test "$(FAKE_FOREIGN=1 qnn_check_soc_id)" = 460
 # "exec" runs a program inside an installed SDK with its paths set.
 qnn_base="$work/qairt"
 qnn_release="$qnn_base/releases/$QAIRT_VERSION"
@@ -682,10 +827,44 @@ ln -s "releases/$QAIRT_VERSION" "$qnn_base/current"
 skel_dir="$qnn_base/current/lib/hexagon-v${QAIRT_DSP_ARCH}/unsigned"
 # shellcheck disable=SC2016
 exec_env=$(QNN_BASE_DIR="$qnn_base" DSP_LIBRARY_PATH=/somewhere LD_LIBRARY_PATH='' ADSP_LIBRARY_PATH='' \
-    qnn_sync exec sh -c 'printf "%s\n" "$LD_LIBRARY_PATH" "$ADSP_LIBRARY_PATH" "$DSP_LIBRARY_PATH"')
-test "$(sed -n 1p <<<"$exec_env")" = "$qnn_base/current/lib/$QAIRT_TARGET"
+    LD_PRELOAD='' PYTHONPATH='' qnn_sync exec sh -c 'printf "%s\n" "$LD_LIBRARY_PATH" "$ADSP_LIBRARY_PATH" \
+        "$DSP_LIBRARY_PATH" "$LD_PRELOAD" "$DRAGON_Q8B_QNN_SOC_ID" "$(cat /sys/devices/soc0/soc_id)" \
+        "$DRAGON_Q8B_QNN_VTCM_MB" "$PYTHONPATH" "$DRAGON_Q8B_QNN_FALLBACK_SOC_ID"')
+test "$(sed -n 1p <<<"$exec_env")" = "$qnn_base/current/lib/$QAIRT_TARGET:$qnn_helper"
 test "$(sed -n 2p <<<"$exec_env")" = "$skel_dir"
 test "$(sed -n 3p <<<"$exec_env")" = "$skel_dir;/somewhere"
+test "$(sed -n 4p <<<"$exec_env")" = "$qnn_shim"
+test "$(sed -n 5p <<<"$exec_env")" = 460
+test "$(sed -n 6p <<<"$exec_env")" = 460
+test "$(sed -n 7p <<<"$exec_env")" = 4
+test "$(sed -n 8p <<<"$exec_env")" = "$qnn_base/current/lib/python"
+test "$(sed -n 9p <<<"$exec_env")" = 497
+# Empty values in the local configuration turn each setting off, and the
+# library is not preloaded when neither is left.
+printf 'QAIRT_GRAPH_VTCM_MB=\n' > "$qnn_local_conf"
+# shellcheck disable=SC2016
+exec_env=$(QNN_BASE_DIR="$qnn_base" QNN_CONFIG_FILE="$qnn_local_conf" LD_PRELOAD='' DRAGON_Q8B_QNN_VTCM_MB=8 \
+    DRAGON_Q8B_QNN_FALLBACK_SOC_ID=1 qnn_sync exec sh -c \
+    'printf "%s\n" "${LD_PRELOAD:-none}" "${DRAGON_Q8B_QNN_VTCM_MB:-none}" "${DRAGON_Q8B_QNN_FALLBACK_SOC_ID:-none}"')
+test "$exec_env" = "$(printf '%s\nnone\nnone' "$qnn_shim")"
+printf 'QAIRT_SOC_ID_FALLBACK=x\n' > "$qnn_local_conf"
+QNN_BASE_DIR="$qnn_base" QNN_CONFIG_FILE="$qnn_local_conf" fails qnn_sync exec true ||
+    fail "dragon-q8b-qnn exec accepted a non-numeric fallback soc_id"
+printf 'QAIRT_SOC_ID_OVERRIDE=\nQAIRT_GRAPH_VTCM_MB=\n' > "$qnn_local_conf"
+# shellcheck disable=SC2016
+exec_env=$(QNN_BASE_DIR="$qnn_base" QNN_CONFIG_FILE="$qnn_local_conf" LD_PRELOAD='' \
+    qnn_sync exec sh -c 'printf "%s\n" "${LD_PRELOAD:-none}" "${DRAGON_Q8B_QNN_SOC_ID:-none}"')
+test "$exec_env" = "$(printf 'none\nnone')"
+printf 'QAIRT_SOC_ID_OVERRIDE=abc\n' > "$qnn_local_conf"
+QNN_BASE_DIR="$qnn_base" QNN_CONFIG_FILE="$qnn_local_conf" fails qnn_sync exec true ||
+    fail "dragon-q8b-qnn exec accepted a non-numeric soc_id override"
+for bad_vtcm in 0 9 abc; do
+    printf 'QAIRT_GRAPH_VTCM_MB=%s\n' "$bad_vtcm" > "$qnn_local_conf"
+    QNN_BASE_DIR="$qnn_base" QNN_CONFIG_FILE="$qnn_local_conf" fails qnn_sync exec true ||
+        fail "dragon-q8b-qnn exec accepted QAIRT_GRAPH_VTCM_MB=$bad_vtcm"
+done
+QNN_BASE_DIR="$qnn_base" QNN_HELPER_DIR="$work/qnn-helper-absent" fails qnn_sync exec true ||
+    fail "dragon-q8b-qnn exec ran without the compatibility library"
 fails qnn_sync exec || fail "dragon-q8b-qnn exec accepted an empty command"
 # The program name is not parsed as an option of bash's exec builtin.
 QNN_BASE_DIR="$qnn_base" fails qnn_sync exec -c true || fail "dragon-q8b-qnn exec accepted an option as the program"
@@ -695,6 +874,44 @@ grep -Fq 'Usage: dragon-q8b-qnn' <<<"$(qnn_sync exec --help)"
 exec_env=$(QNN_BASE_DIR="$qnn_base" DSP_LIBRARY_PATH='' \
     qnn_sync exec sh -c 'printf "%s\n" "$DSP_LIBRARY_PATH"')
 test "$exec_env" = "$skel_dir"
+# "verify" judges the validator's report, not its exit status, and keeps the
+# report out of the validator's default Android path.
+if [[ "$(uname -m)" == aarch64 ]]; then
+    cat > "$qnn_release/bin/$QAIRT_TARGET/qnn-platform-validator" <<'VALIDATOR'
+#!/bin/sh
+while [ $# -gt 0 ]; do
+    [ "$1" = --targetPath ] && dir=$2
+    shift
+done
+[ -n "$dir" ] || exit 0
+printf 'Platform Validator Results:\nBackend,Hardware Backend,Overall Result\nDSP,Supported,%s\n' \
+    "$QNN_TEST_RESULT" > "$dir/Result.csv"
+VALIDATOR
+    : > "$qnn_helper/libcdsprpc.so"
+    : > "$work/fastrpc-cdsp"
+    cp "$qnn_fake/libQnnHtp.so" "$qnn_release/lib/$QAIRT_TARGET/libQnnHtp.so"
+    qnn_verify() {
+        QNN_BASE_DIR="$qnn_base" QNN_SKIP_BOARD_CHECK=1 \
+            QNN_FASTRPC_DEVICE="${QNN_FASTRPC_DEVICE:-$work/fastrpc-cdsp}" \
+            TMPDIR="$work/qnn-tmp" qnn_sync verify
+    }
+    mkdir -p "$work/qnn-tmp"
+    grep -Fxq 'HTP graphs get 4 MB of VTCM unless they set it' <<<"$(QNN_TEST_RESULT=Passed qnn_verify)"
+    QNN_TEST_RESULT=Failed fails qnn_verify || fail "dragon-q8b-qnn verify accepted a failed validation"
+    QNN_TEST_RESULT=Passed QNN_FASTRPC_DEVICE="$work/absent" fails qnn_verify ||
+        fail "dragon-q8b-qnn verify ran without the FastRPC device"
+    # Without the VTCM size, verify validates the fallback and says so.
+    verify_out=$(QNN_TEST_RESULT=Passed FAKE_FOREIGN=1 qnn_verify 2>&1)
+    grep -Fq 'QNN programs fall back to soc_id 497' <<<"$verify_out"
+    grep -Fxq 'soc_id shown to QNN: 497' <<<"$verify_out"
+    printf 'QAIRT_SOC_ID_FALLBACK=\n' > "$qnn_local_conf"
+    QNN_TEST_RESULT=Passed FAKE_FOREIGN=1 QNN_CONFIG_FILE="$qnn_local_conf" fails qnn_verify ||
+        fail "dragon-q8b-qnn verify passed although HTP graphs would not get the VTCM size"
+    printf 'QAIRT_SOC_ID_OVERRIDE=497\nQAIRT_GRAPH_VTCM_MB=\n' > "$qnn_local_conf"
+    QNN_TEST_RESULT=Passed FAKE_FOREIGN=1 QNN_CONFIG_FILE="$qnn_local_conf" qnn_verify >/dev/null
+    test -z "$(ls -A "$work/qnn-tmp")" || fail "dragon-q8b-qnn verify left its report directory behind"
+    rm -f "$qnn_helper/libcdsprpc.so"
+fi
 # The login profile: FastRPC ignores ADSP_LIBRARY_PATH once DSP_LIBRARY_PATH
 # is set, so the QNN skel directory has to reach both, and only once.
 sed "s#/opt/qualcomm/qairt/current#$qnn_base/current#g" packaging/qnn/dragon-q8b-qnn.sh > "$work/qnn-profile.sh"
@@ -800,6 +1017,24 @@ grep -rhq '^+[[:space:]]*model = "Radxa Dragon Q8B";$' vendor/armbian/sc8280xp-e
 qnn_rpm=$(built_rpm dragon-q8b-qnn)
 qnn_files=$(rpm -qpl "$qnn_rpm")
 has_file "$qnn_files" /usr/lib/dragon-q8b/qnn.conf
+has_file "$qnn_files" /usr/lib64/dragon-q8b-qnn/libdragon-q8b-qnn-compat.so
+has_file "$qnn_files" /usr/lib64/dragon-q8b-qnn/dragon-q8b-qnn-check
+grep -Fxq '/usr/lib64/dragon-q8b-qnn/libcdsprpc.so -> ../libcdsprpc.so.1' \
+    <<<"$(rpm -qp --qf '[%{FILENAMES} -> %{FILELINKTOS}\n]' "$qnn_rpm")"
+# The script looks for the shim where the package installs it.
+mkdir -p "$work/qnn-rpm"
+rpm2archive - < "$qnn_rpm" | tar -xzf - -C "$work/qnn-rpm"
+# shellcheck disable=SC2016
+grep -Fxq 'QNN_HELPER_DIR=${QNN_HELPER_DIR:-/usr/lib64/dragon-q8b-qnn}' "$work/qnn-rpm/usr/libexec/dragon-q8b-qnn-sync"
+grep -Fxq 'QAIRT_SOC_ID_OVERRIDE=460' "$work/qnn-rpm/usr/lib/dragon-q8b/qnn.conf"
+grep -Fxq 'QAIRT_GRAPH_VTCM_MB=4' "$work/qnn-rpm/usr/lib/dragon-q8b/qnn.conf"
+grep -Fxq 'QAIRT_SOC_ID_FALLBACK=497' "$work/qnn-rpm/usr/lib/dragon-q8b/qnn.conf"
+# The SDK's qnn-net-run and libQnnSystem.so need libatomic.so.1.
+grep -Fxq 'libatomic.so.1()(64bit)' <<<"$(rpm -qp --requires "$qnn_rpm")"
+# Private libraries must not satisfy other packages' dependencies.
+if grep -Fq 'dragon-q8b-qnn-compat' <<<"$(rpm -qp --provides "$qnn_rpm")"; then
+    fail "dragon-q8b-qnn provides its private compatibility library"
+fi
 grep -Fq '/etc/dragon-q8b/qnn.conf' <<<"$(rpm -qpc "$qnn_rpm")"
 if grep -Fq '/usr/lib/dragon-q8b/qnn.conf' <<<"$(rpm -qpc "$qnn_rpm")"; then
     fail "packaged QAIRT pin must not be %config"
