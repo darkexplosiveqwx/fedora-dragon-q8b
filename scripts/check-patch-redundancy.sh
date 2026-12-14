@@ -79,7 +79,10 @@ rpmbuild_topdir="$work_dir/rpmbuild"
 # gives us the exact Fedora commit and its original kernel.spec without
 # acquiring or trusting a second Fedora revision.
 echo "Creating stock Fedora dist-git checkout"
-git clone --quiet --local "$kernel_dir" "$stock_dir"
+# --no-hardlinks: the checkout holds the branch history and may sit on
+# another filesystem than the work directory ($RUNNER_TEMP and /tmp in CI),
+# where hardlinking its objects fails.
+git clone --quiet --no-hardlinks "$kernel_dir" "$stock_dir"
 # A local clone inherits a local-path origin, which prevents fedpkg from
 # resolving Fedora's namespace for the lookaside cache.
 git -C "$stock_dir" remote set-url origin https://src.fedoraproject.org/rpms/kernel.git
