@@ -111,9 +111,22 @@ mkdir -p "$kernel_dir"
 git -C "$kernel_dir" init --quiet
 git -C "$kernel_dir" remote add origin "$fedora_repo"
 fetched=0
+checkout_ref=FETCH_HEAD
+# src.fedoraproject.org serves a commit by its SHA only while it is a branch
+# tip ("Server does not allow request for unadvertised object"). Once Fedora
+# commits the next kernel the pin is history, so fetch the release branch
+# and take the pinned commit from it.
 for attempt in 1 2 3 4; do
-    if git -C "$kernel_dir" fetch --depth=1 origin "$FEDORA_KERNEL_COMMIT" || \
-            git -C "$kernel_dir" fetch origin "$FEDORA_KERNEL_COMMIT"; then
+    if git -C "$kernel_dir" fetch --depth=1 origin "$FEDORA_KERNEL_COMMIT" 2>/dev/null; then
+        fetched=1
+        break
+    fi
+    if git -C "$kernel_dir" fetch origin "refs/heads/${fedora_branch}"; then
+        git -C "$kernel_dir" cat-file -e "${FEDORA_KERNEL_COMMIT}^{commit}" 2>/dev/null || {
+            echo "Fedora kernel pin $FEDORA_KERNEL_COMMIT is not on the ${fedora_branch} branch" >&2
+            exit 1
+        }
+        checkout_ref=$FEDORA_KERNEL_COMMIT
         fetched=1
         break
     fi
@@ -124,7 +137,7 @@ done
     echo "could not fetch Fedora kernel dist-git; treating as an infrastructure failure" >&2
     exit 75
 }
-git -C "$kernel_dir" checkout --quiet --detach FETCH_HEAD
+git -C "$kernel_dir" checkout --quiet --detach "$checkout_ref"
 fedora_commit=$(git -C "$kernel_dir" rev-parse HEAD)
 [[ "$fedora_commit" == "$FEDORA_KERNEL_COMMIT" ]] || {
     echo "Fedora kernel checkout $fedora_commit does not match pin $FEDORA_KERNEL_COMMIT" >&2
