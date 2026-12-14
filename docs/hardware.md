@@ -65,6 +65,24 @@ Both onboard ports sit behind the QPS615 (TC956x) PCIe switch and are driven
 by the `dwmac-tc956x` driver from the patch queue. Stock Fedora kernels
 cannot drive them.
 
+The PCIe link to the QPS615 keeps ASPM L1 but not its substates L1.1 and
+L1.2 (`aspm-no-l1ss` in the device tree, as in Radxa's kernel). Waking the
+link from a substate takes longer than the MAC's receive FIFO can hold
+frames, so with them enabled the port drops received frames whenever the
+switch does not honour PAUSE frames, which most do not. This costs about
+0.65 W at idle.
+
+Frames lost that way do not show up in `ip -s link` or in
+`/sys/class/net/*/statistics`. The MAC counts them:
+
+```shell
+ethtool -S eth1 | grep -E 'mmc_rx_fifo_overflow|rx_buf_unav_irq'
+```
+
+`mmc_rx_fifo_overflow` should stay at or near 0. Growth while
+`rx_buf_unav_irq` stays 0 means the FIFO overflowed although receive
+buffers were free, which points at the PCIe link rather than the CPU.
+
 ## Wi-Fi and Bluetooth
 
 There is no modem/`rmtfs` stack. Wi-Fi and Bluetooth use the M.2 E-key slot.

@@ -129,6 +129,13 @@ heap_phandle=$(fdtget -t x "$dtb" /reserved-memory/adsp-rpc-remote-heap phandle 
 heap_ref=$(fdtget -t x "$dtb" /soc@0/remoteproc@3000000/glink-edge/fastrpc memory-region 2>/dev/null || true)
 [[ -n "$heap_phandle" && "$heap_ref" == "$heap_phandle" ]] || \
     fail "the ADSP FastRPC node does not reference the remote heap (memory-region=${heap_ref:-none})"
+# ASPM L1 substates on the link to the QPS615 make the Ethernet RX FIFOs
+# overflow (config/kernel-patches/0002-*).
+qps615=/soc@0/pcie@1c10000/pcie@0/pcie@0,0
+[[ "$(fdtget "$dtb" "$qps615" compatible 2>/dev/null)" == pci1179,0623 ]] || \
+    fail "no QPS615 upstream port at $qps615"
+fdtget "$dtb" "$qps615" aspm-no-l1ss >/dev/null 2>&1 || \
+    fail "the QPS615 upstream port lacks aspm-no-l1ss"
 echo "Q8B DTB OK: $(basename "$dtb"), $(stat -c %s "$dtb") bytes"
 
 step "Applying every packaged overlay to the Q8B DTB"

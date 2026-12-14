@@ -1,0 +1,50 @@
+From: Xilin Wu <sophon@radxa.com>
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-radxa-dragon-q8b: disable ASPM
+ L1SS on the QPS615 upstream link
+
+With ASPM enabled, the TC956x/QPS615 XGMAC receive FIFO overflows whenever
+a burst of frames arrives while the link to the QPS615 upstream port is in
+an L1 substate. Waking that link from L1.1 or L1.2 takes longer than the
+FIFO can absorb at line rate. PAUSE frames only help when the link partner
+honors them, which many switches and routers do not.
+
+On a DragonStation 6 at 10 Gb/s, with flow control disabled on the switch
+port, rate-limited TCP streams into the board showed one retransmit for
+every receive FIFO overflow (5642 at 300 Mb/s and 14666 at 1 Gb/s per
+10 s run). Disabling only ASPM L1.2 on that link did not help. Disabling
+L1.1 and L1.2 while leaving L1.0 enabled removed all overflows and
+retransmits from 30 Mb/s up to line rate.
+
+Add aspm-no-l1ss to every QPS615 upstream port node. ASPM L1 stays
+enabled on these links. On a Dragon Q8B this costs about 0.65 W at the
+20 V input when idle, whether the Ethernet link is up or down.
+
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+(cherry picked from radxa/kernel commit 400e9394c419821153d53126cf59cbff8ea1c2d6,
+ Dragon Q8B hunk only)
+
+Seen on a Dragon Q8B with Fedora's 7.3.8 at 1 Gb/s, link partner without
+PAUSE: mmc_rx_fifo_overflow counted 0.46% of all received frames over 15 h
+(0.68% in a quiet 60 s sample at about 3,100 frames/s) while
+rx_buf_unav_irq stayed 0, so the frames were lost in the MAC FIFO, not for
+lack of RX descriptors. The root port to QPS615 link ran with L1.1 and
+L1.2 enabled. The property needs "PCI/ASPM: Mask ASPM states based on
+Devicetree properties" (v7.3), which 7.3.8 has; it also bounds the
+pci_enable_link_state_locked(PCIE_LINK_STATE_ALL) of pcie-qcom.
+---
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts b/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+index a629368c99e1b17a4e0f8056878fe4e92aea8eba..c4239c9735a778554298192a52c9b6713c6bcfbb 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+@@ -980,6 +980,11 @@
+ 		device_type = "pci";
+ 		ranges;
+ 		bus-range = <0x2 0xff>;
++		/*
++		 * The Ethernet RX FIFOs overflow while this link exits L1.1/L1.2
++		 * unless the link partner honors PAUSE frames.
++		 */
++		aspm-no-l1ss;
+ 
+ 		vddc-supply = <&vdd_ntn_core_0p9>;
+ 		vdd18-supply = <&vcc_1v8>;
