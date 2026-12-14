@@ -7,8 +7,10 @@
  * "ufshcd-qcom 1d84000.ufshc: link startup failed". Seen on a Dragon Q8B
  * with 7.3.8: when that failure comes before the controller of the second
  * USB-C port (usb_1) has started, the port's PHY does not come up (6 of 6
- * boots; 3 of 3 boots worked when the controller started first, and 6 of 6
- * without a UFS probe). The UFS PHY and that port's PHY share vreg_l3b, but
+ * boots; 3 of 3 boots worked when the controller started first). With this
+ * overlay the port still failed on 2 of 8 boots, so the UFS probe makes the
+ * failure more likely but is not its only cause (docs/hardware.md). The UFS
+ * PHY and that port's PHY share vreg_l3b, but
  * the cause is not established: waiting 10 ms after the rail is switched on
  * did not help, and with the rail marked always-on the board did not get
  * through boot (it came back on the next entry, apparently after a reset).

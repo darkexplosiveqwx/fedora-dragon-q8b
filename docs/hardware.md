@@ -8,14 +8,22 @@ update.
 
 **UFS is not supported.** No UFS module has been tested with these packages.
 
+The second USB-C port's host controller does not start on some boots and
+stays down until the next boot (`phy initialization timed-out` or
+`xhci-hcd ... can't setup: -110`; reloading the driver does not bring it
+back). The cause is not established. On one board with kernel 7.3.8:
+
+| Configuration | Boots with the port down |
+| --- | --- |
+| UFS slot enabled, no module fitted | 6 of 9 |
+| `no-ufs` overlay | 2 of 8 |
+| Stock Fedora kernel on the firmware's device tree | 0 of 8 |
+
 The device tree enables the UFS slot so that a fitted module works. On a
 board without one the UFS probe fails on every boot
-(`ufshcd-qcom 1d84000.ufshc: link startup failed`), and whenever that happens
-before the second USB-C port's controller has started, which is most boots,
-that port stays dead until the next boot (`phy initialization timed-out` or
-`xhci-hcd ... can't setup: -110`).
-
-Boards without a UFS module should therefore turn the slot off:
+(`ufshcd-qcom 1d84000.ufshc: link startup failed`), and that makes the port
+failure much more likely. Boards without a UFS module should therefore turn
+the slot off:
 
 ```shell
 sudo dragon-q8b-overlay enable no-ufs
@@ -23,8 +31,14 @@ sudo reboot
 ```
 
 Disable the overlay again before fitting a UFS module, and never enable it
-on a board that boots from UFS. `scripts/validate-runtime.sh` points this out
-when it finds the port down.
+on a board that boots from UFS.
+
+The port's PHYs share their supplies with the UFS and DP PHYs. Since
+December 2026 the board device tree keeps the PHY supplies in high-power
+mode, as the upstream X13s and CRD device trees do. Before, the port's
+0.9 V supply (`vreg_l4b`) ran in low-power mode. Whether that change stops
+the failures has not been measured yet; boot counts with it belong in the
+table above. `scripts/validate-runtime.sh` reports the port down.
 
 ## Device tree overlays
 

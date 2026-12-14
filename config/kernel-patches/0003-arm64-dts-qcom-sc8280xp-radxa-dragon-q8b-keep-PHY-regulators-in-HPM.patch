@@ -1,0 +1,167 @@
+From: Dragon Q8B Maintainers <maintainers@example.invalid>
+Subject: [PATCH] arm64: dts: qcom: sc8280xp-radxa-dragon-q8b: keep the PHY
+ regulators in high-power mode
+
+The board DTS lets every RPMh LDO switch between low- and high-power mode
+by load. The PHY drivers do not vote realistic loads: the QMP PHYs vote
+21.8 mA (vdda-phy) and 36 mA (vdda-pll), the SNPS HS PHYs nothing. RPMh
+puts a PMIC5 NLDO in LPM below 30 mA, so on a running Q8B the rails that
+feed a QMP PHY and an HS PHY together are in LPM:
+
+  vreg_l4b  idle  21800 uA  8902000.phy-vdda-pll 8903000.phy-vdda-phy
+  vreg_l9d  idle  21800 uA  88e5000.phy-vdda-pll 88eb000.phy-vdda-phy
+  vreg_l1b  idle  21800 uA  88e7000.phy-vdda-pll 88ef000.phy-vdda-phy
+  vreg_l8d  idle  21800 uA  88e8000.phy-vdda-pll 88f1000.phy-vdda-phy
+
+vreg_l4b powers the second USB-C port's QMP and HS PHYs. That port's host
+controller fails to start on some boots ("xhci-hcd ...: can't setup:
+-110"), and the rail sits in LPM.
+
+Upstream disallowed mode switches on the X13s and the CRD for this reason
+(648ec2f2ddc0, 412737a60c84: "This specifically avoids having regulators be
+but in low-power mode when only some consumers specify loads while the
+actual total load really warrants high-power mode"), and their vreg_l3b,
+vreg_l4b and vreg_l9d only set the initial HPM mode.
+
+Do the same for the LDOs that only feed PHYs (USB, DP, UFS and PCIe). The
+UFS VCCQ (vreg_l3d) and SD card (vreg_l6c, vreg_l9c) rails keep load-based
+switching: their drivers vote real loads.
+
+Whether this alone stops the USB-C failures is not established: the X13s,
+whose rails never leave HPM, still reports intermittent QMP PHY
+initialisation timeouts on that port.
+---
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts b/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+index c4239c9735a778554298192a52c9b6713c6bcfbb..3c26729427c2ef932b2cfb8e2e2e43fcf6b6beff 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-radxa-dragon-q8b.dts
+@@ -562,9 +562,6 @@
+ 			regulator-min-microvolt = <912000>;
+ 			regulator-max-microvolt = <912000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l3b: ldo3 {
+@@ -573,9 +570,6 @@
+ 			regulator-max-microvolt = <1200000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 			regulator-boot-on;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l4b: ldo4 {
+@@ -583,9 +577,6 @@
+ 			regulator-min-microvolt = <912000>;
+ 			regulator-max-microvolt = <912000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l6b: ldo6 {
+@@ -594,9 +585,6 @@
+ 			regulator-max-microvolt = <880000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 			regulator-boot-on;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 	};
+ 
+@@ -623,9 +611,6 @@
+ 			regulator-min-microvolt = <1800000>;
+ 			regulator-max-microvolt = <1800000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l6c: ldo6 {
+@@ -643,9 +628,6 @@
+ 			regulator-min-microvolt = <1800000>;
+ 			regulator-max-microvolt = <1800000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l9c: ldo9 {
+@@ -663,9 +645,6 @@
+ 			regulator-min-microvolt = <3072000>;
+ 			regulator-max-microvolt = <3072000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_bob: bob {
+@@ -692,9 +671,6 @@
+ 			regulator-min-microvolt = <3072000>;
+ 			regulator-max-microvolt = <3072000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l3d: ldo3 {
+@@ -712,9 +688,6 @@
+ 			regulator-min-microvolt = <1200000>;
+ 			regulator-max-microvolt = <1200000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l6d: ldo6 {
+@@ -722,9 +695,6 @@
+ 			regulator-min-microvolt = <880000>;
+ 			regulator-max-microvolt = <880000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l7d: ldo7 {
+@@ -739,9 +709,6 @@
+ 			regulator-min-microvolt = <912000>;
+ 			regulator-max-microvolt = <912000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l9d: ldo9 {
+@@ -749,9 +716,6 @@
+ 			regulator-min-microvolt = <912000>;
+ 			regulator-max-microvolt = <912000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vreg_l10d: ldo10 {
+@@ -759,9 +723,6 @@
+ 			regulator-min-microvolt = <912000>;
+ 			regulator-max-microvolt = <912000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 	};
+ };
