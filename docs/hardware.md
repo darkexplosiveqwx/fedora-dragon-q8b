@@ -147,6 +147,19 @@ The persistent choice is `GOVERNOR=` in `/etc/dragon-q8b/thermal.conf`.
 `dragon-q8b-thermal.service` applies it at boot, and a udev rule applies it
 to thermal zones that appear later.
 
+## Hardware watchdog
+
+The SoC watchdog (`qcom_wdt`, `/dev/watchdog0`) can count at most 32
+seconds. The Q8B kernel lets the kernel's watchdog core handle longer
+timeouts: it pings the hardware itself until the requested time has
+passed, and the board still resets within 32 seconds if the kernel stops
+running. systemd's default `RebootWatchdogSec=10min` therefore works: a
+reboot that hangs after all services have stopped is reset after 10
+minutes. Earlier kernels refused that timeout (`Failed to set watchdog
+hardware timeout to 10min: Invalid argument` at every reboot) and left the
+reboot unprotected. `RuntimeWatchdogSec=` stays off, as on any Fedora
+system.
+
 ## DSPs and FastRPC
 
 Fedora's `fastrpc` and `fastrpc-services` provide the runtime and the

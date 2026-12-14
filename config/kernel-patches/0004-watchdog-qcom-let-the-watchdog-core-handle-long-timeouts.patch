@@ -1,0 +1,85 @@
+From: Dragon Q8B Maintainers <maintainers@example.invalid>
+Subject: [PATCH] watchdog: qcom: let the watchdog core handle timeouts beyond
+ the hardware maximum
+
+The KPSS watchdog counts at most 0xfffff ticks of its 32 kHz clock, so
+max_timeout is 32 s, and the watchdog core refuses any longer timeout with
+-EINVAL. systemd arms the watchdog for the final phase of a reboot with
+RebootWatchdogSec, 10 minutes by default, and on SC8280XP every reboot logs
+
+  systemd-shutdown[1]: Failed to set watchdog hardware timeout to 10min:
+  Invalid argument
+
+after which systemd disarms the watchdog: a reboot that hangs is never
+reset. According to watchdog-api.rst, WDIOC_SETTIMEOUT should not fail
+because of a hardware limit; since 664a39236e71 ("watchdog: Introduce
+hardware maximum heartbeat in watchdog core") a driver gives the core its
+limit in max_hw_heartbeat_ms and the core pings the hardware until the
+requested timeout has passed. bcm2835_wdt was fixed the same way.
+
+Set max_hw_heartbeat_ms instead of max_timeout and program at most that
+into the bark and bite registers. A requested timeout up to the hardware
+maximum behaves as before. With a longer one, the bite still comes within
+the hardware maximum when the kernel stops running the watchdog worker,
+and the bark (pretimeout) can only come pretimeout seconds before that
+bite; a pretimeout that does not fit leaves the bark at the bite.
+---
+diff --git a/drivers/watchdog/qcom-wdt.c b/drivers/watchdog/qcom-wdt.c
+index 4eb1bf9790125b9c3c3715ac313438d1d0378969..e7056b15128980159b0b7818e243e59455da444a 100644
+--- a/drivers/watchdog/qcom-wdt.c
++++ b/drivers/watchdog/qcom-wdt.c
+@@ -77,12 +77,22 @@ static irqreturn_t qcom_wdt_isr(int irq, void *arg)
+ static int qcom_wdt_start(struct watchdog_device *wdd)
+ {
+ 	struct qcom_wdt *wdt = to_qcom_wdt(wdd);
+-	unsigned int bark = wdd->timeout - wdd->pretimeout;
++	/*
++	 * A timeout longer than the counter can hold is kept by the watchdog
++	 * core, which pings the hardware in between (max_hw_heartbeat_ms).
++	 * Program at most the hardware maximum; a pretimeout that does not fit
++	 * in it leaves the bark at the bite.
++	 */
++	unsigned int timeout = min(wdd->timeout, wdd->max_hw_heartbeat_ms / 1000);
++	unsigned int bark = timeout;
++
++	if (wdd->pretimeout < timeout)
++		bark = timeout - wdd->pretimeout;
+ 
+ 	writel(0, wdt_addr(wdt, WDT_EN));
+ 	writel(1, wdt_addr(wdt, WDT_RST));
+ 	writel(bark * wdt->rate, wdt_addr(wdt, WDT_BARK_TIME));
+-	writel(wdd->timeout * wdt->rate, wdt_addr(wdt, WDT_BITE_TIME));
++	writel(timeout * wdt->rate, wdt_addr(wdt, WDT_BITE_TIME));
+ 	writel(QCOM_WDT_ENABLE, wdt_addr(wdt, WDT_EN));
+ 	return 0;
+ }
+@@ -323,7 +333,14 @@ static int qcom_wdt_probe(struct platform_device *pdev)
+ 
+ 	wdt->wdd.ops = &qcom_wdt_ops;
+ 	wdt->wdd.min_timeout = 1;
+-	wdt->wdd.max_timeout = data->max_tick_count / wdt->rate;
++	/*
++	 * Whole seconds, so that qcom_wdt_start() never programs more ticks
++	 * than the counter holds. Longer timeouts are handled by the watchdog
++	 * core instead of being refused with -EINVAL.
++	 */
++	wdt->wdd.max_hw_heartbeat_ms =
++		min_t(unsigned long, data->max_tick_count / wdt->rate,
++		      UINT_MAX / 1000) * 1000;
+ 	wdt->wdd.parent = dev;
+ 	wdt->layout = data->offset;
+ 
+@@ -333,10 +350,10 @@ static int qcom_wdt_probe(struct platform_device *pdev)
+ 
+ 	/*
+ 	 * If 'timeout-sec' unspecified in devicetree, assume a 30 second
+-	 * default, unless the max timeout is less than 30 seconds, then use
+-	 * the max instead.
++	 * default, unless the hardware cannot count 30 seconds, then use its
++	 * maximum instead.
+ 	 */
+-	wdt->wdd.timeout = min(wdt->wdd.max_timeout, 30U);
++	wdt->wdd.timeout = min(wdt->wdd.max_hw_heartbeat_ms / 1000, 30U);
+ 	watchdog_init_timeout(&wdt->wdd, 0, dev);
+ 
+ 	/*
