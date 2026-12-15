@@ -63,9 +63,28 @@ refused with the candidates.
 | `sc8280xp-uart4`, `-uart6`, `-uart9`, `-uart18`, `-uart20` | UARTs on the expansion header |
 | `sc8280xp-radxa-dragon-q8b-fpc-pcie` | PCIe on the FPC connector |
 | `sc8280xp-radxa-dragon-q8b-no-ufs` | Turns the UFS slot off (see above) |
+| `sc8280xp-radxa-dragon-q8b-usb-otg` | Sets both USB-C controllers to OTG/DRD (`dr_mode=otg`, `usb-role-switch`) so their data role can be switched |
 
-All but `no-ufs` come from Radxa's overlay package. Do not enable the
+All but `no-ufs` and `usb-otg` come from Radxa's overlay package. Do not enable the
 `spidev` and the `enc28j60` overlay of the same SPI controller together.
+
+`usb-otg` is local and opt-in. With it enabled, each port's role switch is
+exposed as `/sys/class/usb_role/a600000.usb-role-switch` (Type-C port0) and
+`/sys/class/usb_role/a800000.usb-role-switch` (Type-C port1). Writing `device`
+switches that controller into peripheral/gadget mode and exposes its UDC; writing
+`host` switches back.
+
+Tested on a board with this overlay: port1 kept a USB Ethernet adapter attached
+in host mode (eth0 up at 2500 Mbps) while port0 was switched to device mode and
+a configfs NCM gadget (`usb_f_ncm`) was bound to the `a600000.usb` UDC. An
+iPhone 11 connected through a USB-C-to-Lightning adapter and an Intel USB-C
+laptop running Fedora Silverblue both enumerated the NCM gadget and reached a
+working network link over `usb0`. Gadget descriptor choices (for example
+`MaxPower`/`bmAttributes`) may affect whether a given host accepts the gadget.
+
+Type-C `data_role` reporting can stay stale (`[host] device`) and is not
+writable in this setup, and UCSI may log `unknown error 0` during role changes;
+the role-switch/UDC state is the reliable indicator.
 
 Enabled overlays are listed in `/etc/dragon-q8b/overlays.conf`. The command
 merges them into the Q8B DTB of every installed Q8B kernel with `fdtoverlay`,

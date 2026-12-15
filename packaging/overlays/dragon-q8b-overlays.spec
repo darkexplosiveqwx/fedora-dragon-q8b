@@ -23,6 +23,7 @@ Source2:        dragon-q8b-overlay
 Source3:        overlays.conf
 # Overlays written for this package (the local: entries of overlays.list).
 Source10:       sc8280xp-radxa-dragon-q8b-no-ufs.dtso
+Source11:       sc8280xp-radxa-dragon-q8b-usb-otg.dtso
 
 %description
 Device-tree overlays for the Dragon Q8B expansion headers and optional FPC
@@ -36,6 +37,7 @@ Enable overlays with dragon-q8b-overlay.
 tar -xf %{SOURCE0}
 cp %{SOURCE1} overlays.list
 cp %{SOURCE10} .
+cp %{SOURCE11} .
 
 %build
 overlay_dir=$(find . -type d -path '*/arch/arm64/boot/dts/qcom/overlays' -print -quit)
