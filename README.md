@@ -17,8 +17,9 @@ from Radxa.
 > **UFS is not supported.** No UFS module has been tested with these
 > packages. On a board without a UFS module, run
 > `sudo dragon-q8b-overlay enable no-ufs` once and reboot; otherwise the
-> second USB-C port fails on most boots. It can still fail on some boots
-> with the overlay. Details are in
+> UFS probe fails on every boot. Kernels before the USB-C PHY fix also lost
+> the second USB-C port on some boots, more often without the overlay.
+> Details are in
 > [docs/hardware.md](docs/hardware.md#ufs-slot-and-the-second-usb-c-port).
 
 ## Packages

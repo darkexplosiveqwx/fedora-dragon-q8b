@@ -82,8 +82,7 @@ overlays on the same controller.
 
 sc8280xp-radxa-dragon-q8b-no-ufs is for boards without a UFS module: it
 disables the UFS controller and PHY. Without it the UFS probe fails on every
-boot ("link startup failed") and on most boots takes the second USB-C port
-down with it. Do not enable it when a UFS module is fitted.
+boot ("link startup failed"). Do not enable it when a UFS module is fitted.
 EOF
 
 %files
@@ -94,6 +93,10 @@ EOF
 %{_datadir}/dragon-q8b/overlays/
 
 %changelog
+* Tue Dec 15 2026 Dragon Q8B Maintainers <maintainers@example.invalid> - 0.1.0-10
+- Correct what the no-ufs overlay is for: the second USB-C port failures came
+  from a USB-C PHY restart, fixed in the Q8B kernel.
+
 * Fri Dec 11 2026 Dragon Q8B Maintainers <maintainers@example.invalid> - 0.1.0-9
 - Add the sc8280xp-radxa-dragon-q8b-no-ufs overlay for boards without a UFS
   module, where the failing UFS probe otherwise breaks the second USB-C port

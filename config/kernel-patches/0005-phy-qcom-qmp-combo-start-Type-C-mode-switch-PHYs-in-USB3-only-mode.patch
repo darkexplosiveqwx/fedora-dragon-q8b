@@ -1,0 +1,69 @@
+From: David Heinemeier Hansson <david@heinemeierhansson.com>
+Subject: [PATCH] phy: qcom: qmp-combo: Start Type-C mode-switch PHYs in
+ USB3-only mode
+
+A combo PHY with a Type-C mode-switch currently starts in QMPPHY_MODE_USB3DP
+at probe time. On Qualcomm laptops where dwc3-qcom enumerates a USB-C boot
+stick at SuperSpeed before SOCCP/ADSP attaches and brings up pmic_glink,
+the first Type-C notification for that USB-only stick requests
+QMPPHY_MODE_USB3_ONLY.
+
+Because QMPPHY_MODE_USB3_ONLY != QMPPHY_MODE_USB3DP,
+qmp_combo_typec_mux_set() calls qmp_combo_reconfigure_phy() roughly 20 ms
+after SOCCP/ADSP attaches, tearing down the live SuperSpeed link under the
+enumerated USB drive. On SanDisk USB-C UAS drives (0781:55fd) on the ASUS
+Zenbook A16 (UX3607OA, Glymur), this triggers stat urb -71, a 5-second
+uas_pre_reset timeout, capacity drop to 0, U1 LPM failure, and a full
+SuperSpeed device reset right during archiso medium discovery.
+
+DisplayPort Alternate Mode on a Type-C mode-switch port cannot operate
+until pmic_glink_altmode / UCSI selects a DP state through
+typec_mux_set() anyway, which switches the PHY to DP_ONLY or USB3DP and
+runs dp_aux_init(). Starting mode-switch PHYs in QMPPHY_MODE_USB3_ONLY (and
+skipping dp_aux_init() in qmp_combo_dp_init() while in USB3-only mode, as
+qmp_combo_reconfigure_phy() already does) makes the initial USB-only
+Type-C notification a no-op so live SuperSpeed USB-C links stay intact.
+Ports with only orientation-switch (no mode-switch) keep QMPPHY_MODE_USB3DP.
+
+(taken from omacom/omarchy-pkgs, pkgbuilds/linux-omarchy-aarch64/
+ 2908-phy-qcom-qmp-combo-Start-Type-C-mode-switch-PHYs-in-.patch, merged
+ in https://github.com/omacom/omarchy-pkgs/pull/3830; rebased onto v7.3,
+ where the reconfiguration is open-coded in qmp_combo_typec_mux_set())
+
+Seen on a Dragon Q8B (SC8280XP) with Fedora's 7.3.8: the controller of the
+second USB-C port (a800000.usb) failed to start on 9 of 29 boots, with
+"xhci-hcd: can't setup: -110" (its xHCI reset timed out) or, with the UFS
+controller enabled, "phy initialization timed-out" followed by "dwc3
+a800000.usb: failed to initialize core". Nothing was plugged into the port.
+On the 7 failing boots where the kernel logs it, the controller started
+0.35-0.8 s after the ADSP's charger_pd service came up, which is when
+pmic_glink_altmode delivers the first port state. With nothing attached that is the safe state without a
+DP SVID, which qmp_combo_typec_mux_set() maps to QMPPHY_MODE_USB3_ONLY, so
+the PHY of the port was powered down and re-initialised while dwc3 was
+bringing the controller up. Reloading the USB driver did not recover the
+port.
+---
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index 242c282..43628b2 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4152,7 +4152,9 @@ static int qmp_combo_dp_init(struct phy *phy)
+ 	if (ret)
+ 		goto out_unlock;
+ 
+-	cfg->dp_aux_init(qmp);
++	if (qmp->qmpphy_mode == QMPPHY_MODE_USB3DP ||
++	    qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY)
++		cfg->dp_aux_init(qmp);
+ 
+ 	qmp->dp_init_count++;
+ 
+@@ -5285,6 +5287,8 @@ static int qmp_combo_probe(struct platform_device *pdev)
+ 
+ 	if (of_property_present(dev->of_node, "mode-switch") ||
+ 	    of_property_present(dev->of_node, "orientation-switch")) {
++		if (of_property_present(dev->of_node, "mode-switch"))
++			qmp->qmpphy_mode = QMPPHY_MODE_USB3_ONLY;
+ 		ret = qmp_combo_typec_register(qmp);
+ 		if (ret)
+ 			goto err_node_put;
