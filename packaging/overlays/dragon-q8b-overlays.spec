@@ -27,9 +27,10 @@ Source11:       sc8280xp-radxa-dragon-q8b-usb-otg.dtso
 
 %description
 Device-tree overlays for the Dragon Q8B expansion headers and optional FPC
-PCIe connector, and one that turns the UFS slot off on boards without a UFS
-module. The base Q8B device tree is shipped by the custom kernel; the kernel
-gate checks that every overlay applies to it.
+PCIe connector, one that turns the UFS slot off on boards without a UFS
+module, and one that lets the USB-C ports act as USB devices. The base Q8B
+device tree is shipped by the custom kernel; the kernel gate checks that
+every overlay applies to it.
 Enable overlays with dragon-q8b-overlay.
 
 %prep
@@ -83,6 +84,13 @@ overlays on the same controller.
 sc8280xp-radxa-dragon-q8b-no-ufs is for boards without a UFS module: it
 disables the UFS controller and PHY. Without it the UFS probe fails on every
 boot ("link startup failed"). Do not enable it when a UFS module is fitted.
+
+sc8280xp-radxa-dragon-q8b-usb-otg sets both USB-C controllers to OTG with a
+USB role switch. The role follows what is plugged in, as the ADSP's UCSI
+reports it: a USB device when a host computer is attached, a host otherwise.
+/sys/class/usb_role/a600000.usb-role-switch/role (first port) and
+a800000.usb-role-switch/role (second port) show the role, and writing host or
+device sets it until the next attach or detach on that port.
 EOF
 
 %files
@@ -93,6 +101,11 @@ EOF
 %{_datadir}/dragon-q8b/overlays/
 
 %changelog
+* Tue Dec 15 2026 Dragon Q8B Maintainers <maintainers@example.invalid> - 0.1.0-11
+- Add the sc8280xp-radxa-dragon-q8b-usb-otg overlay: both USB-C ports switch
+  between USB host and device as UCSI reports what is attached, and stay
+  hosts while nothing is.
+
 * Tue Dec 15 2026 Dragon Q8B Maintainers <maintainers@example.invalid> - 0.1.0-10
 - Correct what the no-ufs overlay is for: the second USB-C port failures came
   from a USB-C PHY restart, fixed in the Q8B kernel.
