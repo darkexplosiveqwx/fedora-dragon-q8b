@@ -8,22 +8,35 @@ update.
 
 **UFS is not supported.** No UFS module has been tested with these packages.
 
-The second USB-C port's host controller does not start on some boots and
-stays down until the next boot (`phy initialization timed-out` or
-`xhci-hcd ... can't setup: -110`; reloading the driver does not bring it
-back). The cause is not established. On one board with kernel 7.3.8:
+Before the fix described below, the second USB-C port's host controller did
+not start on some boots and stayed down until the next boot (`phy
+initialization timed-out` or `xhci-hcd ... can't setup: -110`; reloading the
+driver did not bring it back). On one board with kernel 7.3.8:
 
 | Configuration | Boots with the port down |
 | --- | --- |
 | UFS slot enabled, no module fitted | 6 of 9 |
-| `no-ufs` overlay | 2 of 8 |
+| `no-ufs` overlay | 3 of 12 |
 | Stock Fedora kernel on the firmware's device tree | 0 of 8 |
+
+The likely cause is a race in the USB-C PHY driver. Each port's PHY is
+also its Type-C mode switch, and the kernel started it in the combined USB 3
+and DisplayPort mode. The first port state the ADSP's USB-C firmware reports
+(over `pmic_glink`) asks for USB 3 only, even with nothing plugged in, and
+the driver then powers the PHY down and back up. On the failing boots where
+the kernel logs it, the port's USB controller started 0.35–0.8 s after the
+ADSP's USB-C service came up, so the PHY restart could land while the
+controller was starting. The Q8B kernel
+starts those PHYs in USB 3 only mode
+(`config/kernel-patches/0005-*`), so the first report changes nothing;
+DisplayPort Alt Mode still switches the PHY when a display is connected.
+How many boots that fix holds up over still has to be counted here.
 
 The device tree enables the UFS slot so that a fitted module works. On a
 board without one the UFS probe fails on every boot
-(`ufshcd-qcom 1d84000.ufshc: link startup failed`), and that makes the port
-failure much more likely. Boards without a UFS module should therefore turn
-the slot off:
+(`ufshcd-qcom 1d84000.ufshc: link startup failed`), and before the fix
+that made the port failure more likely (it shifts when the USB controllers
+start). Boards without a UFS module should turn the slot off:
 
 ```shell
 sudo dragon-q8b-overlay enable no-ufs
@@ -33,12 +46,10 @@ sudo reboot
 Disable the overlay again before fitting a UFS module, and never enable it
 on a board that boots from UFS.
 
-The port's PHYs share their supplies with the UFS and DP PHYs. Since
-December 2026 the board device tree keeps the PHY supplies in high-power
-mode, as the upstream X13s and CRD device trees do. Before, the port's
-0.9 V supply (`vreg_l4b`) ran in low-power mode. Whether that change stops
-the failures has not been measured yet; boot counts with it belong in the
-table above. `scripts/validate-runtime.sh` reports the port down.
+The board device tree keeps the PHY supplies in high-power mode, as the
+upstream X13s and CRD device trees do. That was tried first and is kept, but
+it did not stop the failures. `scripts/validate-runtime.sh` reports the port
+down.
 
 ## Device tree overlays
 

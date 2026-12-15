@@ -152,14 +152,14 @@ check_usb_c_controller() {
         [[ -e "$xhci/driver" ]] && return 0
     done
     printf 'the USB host controller of %s.usb is not running\n' "$1" >&2
-    # Observed, cause not established: the second port fails on some boots,
-    # much more often when the UFS probe has failed (no module fitted).
+    # Kernels without config/kernel-patches/0005-* restarted this port's PHY
+    # while its controller started, on some boots; more often when the UFS
+    # probe had failed (no module fitted).
     if [[ "$1" == a800000 ]]; then
         if [[ -d "$ufs" && ! -e "$ufs/driver" ]]; then
             printf 'UFS is enabled but found no device; without a UFS module run: dragon-q8b-overlay enable no-ufs\n' >&2
-        else
-            printf 'known intermittent failure of this port, see docs/hardware.md; it stays down until the next boot\n' >&2
         fi
+        printf 'see docs/hardware.md (second USB-C port); the port stays down until the next boot\n' >&2
     fi
     return 1
 }
